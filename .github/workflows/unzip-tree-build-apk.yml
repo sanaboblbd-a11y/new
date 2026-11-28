@@ -1,0 +1,87 @@
+name: Unzip, Tree & APK Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate and unzip uploaded project
+        shell: bash
+        run: |
+          set -e
+          ZIP_FILE="$(find . -maxdepth 2 -type f -name '*.zip' | head -n 1)"
+          if [ -z "$ZIP_FILE" ]; then echo "No ZIP project found in repository."; exit 1; fi
+          mkdir -p extracted
+          unzip -q "$ZIP_FILE" -d extracted
+          echo "=== Extracted project tree (first 250 entries) ==="
+          find extracted -maxdepth 5 -print | head -n 250
+          echo "=== Detected project files ==="
+          find extracted -type f \( -name 'settings.gradle' -o -name 'settings.gradle.kts' -o -name 'build.gradle' -o -name 'build.gradle.kts' -o -name 'package.json' -o -name 'capacitor.config.*' \) -print
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build APK (Gradle or Capacitor)
+        shell: bash
+        run: |
+          set -e
+          ROOT="$(find extracted -type f \( -name 'gradlew' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' -o -name 'package.json' \) -print | head -n 1 | xargs -r dirname)"
+          [ -n "$ROOT" ] || ROOT="extracted"
+          echo "Project root candidate: $ROOT"
+          if find extracted -type f \( -name 'gradlew' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' \) | grep -q .; then
+            GRADLE_ROOT="$(find extracted -type f \( -name 'gradlew' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' \) -print | head -n 1 | xargs -r dirname)"
+            cd "$GRADLE_ROOT"
+            if [ -f gradlew ]; then chmod +x gradlew; ./gradlew assembleDebug
+            else gradle assembleDebug
+            fi
+          elif find extracted -type f -name package.json | grep -q .; then
+            APP_ROOT="$(find extracted -type f -name package.json -print | head -n 1 | xargs -r dirname)"
+            cd "$APP_ROOT"
+            npm install
+            if [ ! -d android ]; then
+              npm install @capacitor/core @capacitor/cli @capacitor/android
+              if [ ! -f capacitor.config.ts ] && [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.js ]; then
+                npx cap init "Barguna Online Tech" "com.bargunaonline.tech" --web-dir=dist || true
+              fi
+              npm run build
+              npx cap add android
+            else
+              npm run build || true
+              npx cap sync android
+            fi
+            cd android
+            chmod +x gradlew
+            ./gradlew assembleDebug
+          else
+            echo "Could not identify Android Gradle or npm project in ZIP."
+            exit 1
+          fi
+          APK_PATH="$(find . -type f -path '*/build/outputs/apk/debug/*.apk' -print | head -n 1)"
+          if [ -z "$APK_PATH" ]; then echo "Build finished but APK not found."; exit 1; fi
+          mkdir -p "$GITHUB_WORKSPACE/apk-output"
+          cp "$APK_PATH" "$GITHUB_WORKSPACE/apk-output/app-debug.apk"
+
+      - name: Upload APK artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Barguna-Online-APK
+          path: apk-output/app-debug.apk
+          retention-days: 14
