@@ -50,6 +50,10 @@ jobs:
           if find extracted -type f \( -name 'gradlew' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' \) | grep -q .; then
             GRADLE_ROOT="$(find extracted -type f \( -name 'gradlew' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' \) -print | head -n 1 | xargs -r dirname)"
             cd "$GRADLE_ROOT"
+            # The project expects a local debug keystore; create one in CI if missing.
+            if [ ! -f debug.keystore ]; then
+              keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+            fi
             if [ -f gradlew ]; then chmod +x gradlew; ./gradlew assembleDebug
             else gradle assembleDebug
             fi
